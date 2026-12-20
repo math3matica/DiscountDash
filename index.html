@@ -1226,10 +1226,11 @@ function buildWorld() {
   litFloor();shopView=showStore();hero=employee();contact=contactShadows(hero.actor);
 }
 function renderWorld(t,dt) {
-  const p=game.player,x=p.x/TILE,z=p.y/TILE;
+  const p=game.player,frame=actionAnim?workFrame(actionAnim):null;
+  const x=frame?.stance.x??p.x/TILE,z=frame?.stance.z??p.y/TILE;
   const fx=Math.sin(yaw),fz=-Math.cos(yaw);
   // As Dash approaches the front, see over his hat into the checkout lanes.
-  const front=clamp((4.18-z)/3.5,0,1)*Math.max(0,-fz);
+  const front=clamp((4.18-p.y/TILE)/3.5,0,1)*Math.max(0,-fz);
   const rise=front*front*(3-2*front);
   const back=2.34,eye=1.68+.845*rise,pitch=.286+.097*rise;
   camera.position.set(x-back*fx,eye,z-back*fz);
@@ -1245,7 +1246,7 @@ function renderWorld(t,dt) {
     shopView.render(t,aim.x,aim.z,Math.sin(angle),-Math.cos(angle),d);
   }else shopView.render(t,x,z,fx,fz,back);
   redrawActors(dt,t,x,z,fx,fz);
-  hero.pose(t,dt);contact();
+  hero.pose(t,dt,frame);contact();
   renderer.render(scene,camera);
 }
 function resize() {
@@ -3453,6 +3454,9 @@ function sampleWork(a,age){
   a.age=age;
   const ease=k=>{k=clamp(k,0,1);return k*k*(3-2*k)};
   a.focus=ease(Math.min(age/.24,(a.duration-age)/.23));
+  // Ease through the initial grab and final release, independent of hand poses.
+  // The feet stay planted for all the placements in between.
+  a.plant=ease(Math.min(age/.44,(a.duration-age)/.35));
   let i=0;
   while(i+1<a.steps.length&&age>=a.steps[i].end)i++;
   const step=a.steps[i];
@@ -3848,7 +3852,11 @@ function workFrame(a){
   const point=(x,y,z)=>vec(cx+x*nz+z*nx,y,cz+z*nz-x*nx);
   const side=step.hand,pack=step.pack;
   const x=pack?(pack.x-cx)*nz-(pack.z-cz)*nx:a.wipeX;
-  return {point,angle,side,x,focus,pack};
+  // The camera and Dash move into and out of the same stance. Leave small
+  // reaches and leg motion on the character so the view stays steady.
+  const p=game.player;
+  const stance=vec(p.x/TILE,0,p.y/TILE).lerp(point(-side*.19,0,1.13),a.plant);
+  return {point,angle,side,x,focus,pack,stance};
 }
 function employee(){
   const a=newActor('Dash'),root=a.root;
@@ -3925,8 +3933,8 @@ function employee(){
       lookY:.429+.192*rise};
   }
   let face=pi/2,stride=0;
-  function workPose(anim){
-    const {angle,point,side,x,pack:item,focus}=workFrame(anim);
+  function workPose(anim,frame){
+    const {angle,point,side,x,pack:item,focus,stance}=frame;
     const {u,wipe}=anim;
     const toLocal=v=>v.sub(root.position).applyAxisAngle(up,-root.rotation.y);
     const take=smooth(u/.16),lift=smooth((u-.135)/.245),carry=smooth((u-.33)/.286);
@@ -3936,8 +3944,8 @@ function employee(){
     const height=wipe?anim.wipeY:item.y+item.center;
     const crouch=clamp((.57-height)*1.84,0,1)*active;
     const high=wipe?0:smooth((height-.66)/.32)*active;
-    const foot=point(-side*.19+lean,0,1.13-.078*high+.026*Math.sin(u*2*pi));
-    root.position.lerp(foot,focus);
+    const reach=vec(lean,0,-.078*high+.026*Math.sin(u*2*pi)).applyAxisAngle(up,angle);
+    root.position.copy(stance).addScaledVector(reach,focus);
     root.rotation.y+=turnDelta(root.rotation.y,angle-side*.255)*focus;
     const turn=angle-root.rotation.y;
     const grip=vec(0,0,0),normal=vec(0,0,1).applyAxisAngle(up,turn);
@@ -4003,7 +4011,7 @@ function employee(){
   }
   const streaks=Array.from({length:6},(_,i)=>ball(root,
     new T.MeshBasicMaterial({color:i%2?0xffe77a:0xf9ffff,transparent:true,depthWrite:false}),0,0,0,1,1,1));
-  return {root,actor:a,pose(t,dt){
+  return {root,actor:a,pose(t,dt,frame){
     const p=game.player,anim=actionAnim;
     const moving=mode==='play'&&!game.stun;
     if(moving)stride=run.travel*5.34;
@@ -4012,8 +4020,8 @@ function employee(){
     pack.visible=carton.visible=false;
     balance(t,moving?1:0,anim?.focus??run.refill?.focus??0);
     transfer.scale.setScalar(1);freight(run.refill,anim);
-    const job=anim?workPose(anim):run.refill?loadingPose(run.refill):null;
-    const burst=moving?Math.sqrt(run.burst/DASH_TIME):0;
+    const job=anim?workPose(anim,frame??workFrame(anim)):run.refill?loadingPose(run.refill):null;
+    const burst=moving?Math.sqrt(run.burst/DASH_TIME)*(1-(anim?.plant??0)):0;
     for(let i=0;i<streaks.length;i++){
       const line=streaks[i];line.visible=burst>0;
       if(!line.visible)continue;
@@ -4271,6 +4279,12 @@ movePlayer=function(dt){
   advanceRefill(dt);
   run.recover=Math.max(0,run.recover-dt);
   if(game.stun>0){run.burst=0;return}
+  // Don't advance along the aisle behind the shelf animation. Steering stays
+  // live, and any remaining burst resumes when Dash steps away.
+  if(actionAnim){
+    dt*=1-actionAnim.plant;
+    if(dt<=0)return;
+  }
   const p=game.player;
   if(!run.started)chooseHeading();
   // Integrate the burst over the usual small movement steps, keeping pickups,
