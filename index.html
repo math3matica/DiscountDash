@@ -112,7 +112,7 @@ nav button:first-child{background:#285724;border-color:#ffce66;color:#ffec99}
 <body>
 <main id="cabinet" aria-label="Discount Dash 3D">
   <div id="gameplay" inert>
-  <canvas id="view" aria-label="Store floor. Swipe left or right to dodge or turn. Swipe down to reverse."></canvas>
+  <canvas id="view" aria-label="Store floor. Swipe left or right to dodge or turn, up to dash, down to reverse."></canvas>
   <header>
     <div><small>Level <span id="level">01</span></small><b id="score">000000</b></div>
     <div><small>Time</small><b id="time">1:00</b></div>
@@ -127,10 +127,10 @@ nav button:first-child{background:#285724;border-color:#ffce66;color:#ffec99}
     <button class="action" id="clean" aria-label="Clean nearby spoiled goods">
       <canvas width="150" height="132"></canvas><strong>Clean</strong><kbd>S</kbd>
     </button>
-    <div id="stick" aria-label="Swipe to steer or tap an arrow. Swipe down to turn around." role="group">
+    <div id="stick" aria-label="Swipe or tap to steer. Up to dash, down to turn around." role="group">
       <strong id="hint">SWIPE</strong>
       <div id="arrows"><i></i><i></i><i></i></div>
-      <small><span>↓</span> U-TURN</small>
+      <small><span>↑</span> DASH　<span>↓</span> U-TURN</small>
     </div>
     <button class="action" id="restock" aria-label="Restock nearby empty shelf">
       <canvas width="150" height="132"></canvas><strong id="stockLabel">Restock</strong><kbd>D</kbd>
@@ -1234,14 +1234,7 @@ function renderWorld(t,dt) {
   const back=2.34,eye=1.68+.845*rise,pitch=.286+.097*rise;
   camera.position.set(x-back*fx,eye,z-back*fz);
   camera.rotation.order='YXZ';camera.rotation.set(-pitch,-yaw,0);
-  if(actionAnim){
-    const {point,side,focus}=workFrame(actionAnim);
-    const aim=vec(x,eye-back*Math.tan(pitch),z).lerp(point(-side*.084,.65,.817),focus);
-    camera.position.lerp(point(side*1.785,1.582,2.139),focus);
-    camera.lookAt(aim);
-    const dx=aim.x-camera.position.x,dz=aim.z-camera.position.z,d=Math.hypot(dx,dz)||1;
-    shopView.render(t,aim.x,aim.z,dx/d,dz/d,d);
-  }else if(run.refill){
+  if(run.refill&&!actionAnim){
     const f=run.refill.focus,gate=BACKROOM.y+1;
     // Hold the door in view even if the runner turns at the end of the lane.
     const aim=vec(x,eye-back*Math.tan(pitch),z).lerp(vec(-.13,1.113,gate),f);
@@ -2806,7 +2799,7 @@ function showStore(){
       const bay=bays[i],s=game.shelves[i],dx=s.x+.5-x,dz=s.y+.5-z;
       const forward=dx*fx+dz*fz, across=Math.abs(dz*fx-dx*fz),dist=forward+back;
       bay.visible=s===pivot||dist>-.72&&across<1.11+dist*limit&&
-        !(forward<-.27&&across<(pivot?1.06:.88));
+        !(forward<-.27&&across<.88);
       const task=s===pivot?actionAnim:null;
       const washing=task?.wipe&&task.age<task.step.end;
       const unseal=task&&!task.wipe&&task.age<.16;
@@ -3010,7 +3003,15 @@ spawnLevelActors=function(){
   game.visitors=visitorCount(game.level);
   game.firstTill=rand(3);game.cashiers=assignStaff();
   for(let i=0;i<game.level+1;i++)spawnMouse();
-  for(let i=0;i<2;i++)spawnPineapple();
+  // Keep both fruit off the starting run and out of the same sight line.
+  const aisles=AISLE_LIST.filter(x=>!AISLE_LIST.includes(x-1));
+  for(let i=0;i<2;i++){
+    const lane=aisles.splice(rand(aisles.length),1)[0]+rand(2);
+    const spot=choice(WALKABLE.filter(p=>p.x===lane&&p.y>FRONT_LANE_Y&&
+      p.y<BACK_LANE_Y&&p.y!==MIDDLE_CROSS_AISLE_Y&&
+      game.pineapples.every(f=>Math.hypot(f.x-p.x,f.y-p.y)>=5)));
+    game.pineapples.push({...spot,taken:false});
+  }
   spawnShopper();
 };
 spawnShopper=function(){
@@ -3438,8 +3439,7 @@ function planWork(shelf,kind,before,oldFaces){
   let end=.23,prev;
   for(const step of steps){
     const n=step.side;
-    step.hand=prev?.hand??
-      (Math.sin(yaw)*n.nz+Math.cos(yaw)*n.nx>.001?-1:1);
+    step.hand=1; // Dash keeps his left arm under the cartons.
     if(prev&&prev.side!==n)end+=.34;
     step.begin=end;step.end=end+=beat;
     step.land=step.begin+beat*.79;
@@ -3537,7 +3537,7 @@ function makeCast(T,atlas,preview=false) {
     segment(r['fore'+tag],elbow,grip);
     r['hand'+tag].position.copy(grip);
   }
-  function human({time:t,phase,motion=0,run=false,job=null,checkout=null,goods=0,checkedOut=false,stun=0,travel=0}){
+  function human({time:t,phase,motion=0,run=false,job=null,checkout=null,goods=0,checkedOut=false,stun=0,travel=0,palm=null,burst=0}){
     const r=this.r,cart=!!r.cart,dash=!!r.sponge;
     const u=job?.u||0,armSide=job?.side??(!r.basket && (job?.target.x||0)<0?-1:1);
     const scrub=job?.type==='dirty',stock=job?.type==='empty';
@@ -3549,7 +3549,7 @@ function makeCast(T,atlas,preview=false) {
     const receive=r.basket&&job?smooth((u-.43)/.25)*smooth((1-u)/.16):0;
     const swivel=-limit(reach,-1.48,1.48)*look+.48*receive;
     r.body.position.set(0,hop+.004*Math.sin(t*3),0);
-    r.body.rotation.set(run?-.16*motion:-.03*motion,swivel*(cart?.29:.69)+wave*.074,stun?.09*Math.sin(t*21):wave*.029+lean,'YXZ');
+    r.body.rotation.set(run?-(.16+burst*.24)*motion:-.03*motion,swivel*(cart?.29:.69)+wave*.074,stun?.09*Math.sin(t*21):wave*.029+lean,'YXZ');
     // Rotate the torso about its waist, rather than the world origin.
     const waist=V(0,.39,0);
     r.body.position.add(waist).sub(waist.clone().applyQuaternion(r.body.quaternion));
@@ -3618,6 +3618,7 @@ function makeCast(T,atlas,preview=false) {
     }
     if(dash){
       r.freight.visible=false;r.sponge.visible=!stock&&job?.type!=='load';
+      if(palm)grips.L.copy(palm);
       if(job?.side){
         const k=armSide<0?'L':'R';
         grips[k].lerp(job.target,engaged);
@@ -3865,14 +3866,16 @@ function employee(){
     const o=new T.Mesh(shopView.set.assets['Freight case'],shopView.surface);
     parent.add(o);o.name=name;return o;
   };
-  const slot=i=>vec((i%2?1:-1)*.007,.361+.127*i,.264+.017*i);
-  box(a.r.body,0x204564,0,.285,.247,.312,.034,.25);
-  for(const side of [-1,1]){
-    box(a.r.body,0x183953,.123*side,.399,.171,.032,.254,.039);
-    box(a.r.body,0xf4b331,.116*side,.309,.364,.046,.052,.022);
+  // The pile and the supporting palm share a frame in Dash's local space.
+  const arm=group(root),slot=i=>vec((i%2?1:-1)*.006,.128*i,0);
+  const onArm=v=>v.applyQuaternion(arm.quaternion).add(arm.position);
+  function balance(t,motion,focus){
+    const wave=Math.sin(stride)*motion*(1-focus),hop=Math.abs(wave);
+    arm.position.set(-.337+.008*wave,.506+.042*hop+.005*Math.sin(3*t),-.099+.024*wave);
+    arm.rotation.set(.034*wave,-.136+.055*wave,-.023+.022*wave);
   }
   const stack=Array.from({length:5},(_,i)=>{
-    const o=caseMesh(a.r.body,'Back box '+(i+1));
+    const o=caseMesh(arm,'Arm box '+(i+1));
     o.scale.setScalar(.816);o.position.copy(slot(i));o.rotation.y=(i%2?1:-1)*.049;return o;
   });
   const rail=Array.from({length:6},()=>caseMesh(scene,'Entrance freight'));
@@ -3907,19 +3910,19 @@ function employee(){
     root.rotation.y+=turnDelta(root.rotation.y,1.126+.105*swing*(1-seat))*focus;
     const turn=pi/2-root.rotation.y;
     const start=pickup.clone().sub(root.position).applyAxisAngle(up,-root.rotation.y);
-    const goal=slot(from+index),path=start.clone();
-    path.lerp(vec(.396,.827,-.186),rise);
-    path.lerp(vec(.414,Math.max(.717,goal.y+.088),.308),swing);
+    const goal=onArm(slot(from+index)),path=start.clone();
+    path.lerp(vec(.302,Math.max(.73,goal.y),-.393),rise);
+    path.lerp(vec(goal.x,goal.y+.085,goal.z-.082),swing);
     path.lerp(goal,seat);
     if(u>=.14&&u<.8){
       transfer.visible=true;transfer.position.copy(path);transfer.scale.setScalar(1-.184*seat);
-      transfer.rotation.set(.12*Math.sin(pi*rise),turn*(1-rise)+.55*Math.sin(pi*swing),-.16*Math.sin(pi*seat));
+      transfer.rotation.set(.12*Math.sin(pi*rise),turn*(1-rise)+arm.rotation.y*swing,arm.rotation.z*seat-.16*Math.sin(pi*seat));
     }
-    const grip=path.clone().add(vec(.091+.063*swing,-.037,.091-.07*swing));
+    const grip=path.clone().add(vec(.091+.063*swing,-.016,.091-.07*swing));
     const ready=vec(.318,.523,-.151);
     ready.lerp(grip,reach);ready.x+=.084*Math.sin(pi*smooth((u-.8)/.2));
     return {type:'load',side:1,u,target:ready,focus,crouch:.117*(1-rise),high:.34*swing*(1-seat),
-      support:vec(-.236,.417+.112*reach,-.189),lookY:.429+.192*rise};
+      lookY:.429+.192*rise};
   }
   let face=pi/2,stride=0;
   function workPose(anim){
@@ -3938,7 +3941,13 @@ function employee(){
     root.rotation.y+=turnDelta(root.rotation.y,angle-side*.255)*focus;
     const turn=angle-root.rotation.y;
     const grip=vec(0,0,0),normal=vec(0,0,1).applyAxisAngle(up,turn);
-    let support;
+    const n=game.player.carry;
+    // Draw the stack forward to open its top case, keeping the free arm clear.
+    const working=wipe?vec(-.357,.474-.147*crouch,-.072):
+      vec(-.189,.443-.11*crouch-.042*n,-.316);
+    arm.position.lerp(working,focus);
+    arm.rotation.y+=turnDelta(arm.rotation.y,turn)*focus;
+    arm.rotation.z*=1-focus;
     if(wipe){
       const contact=smooth((anim.age-.10)/.17)*smooth((anim.duration-anim.age-.08)/.18);
       const aim=toLocal(point(x,height,.609));
@@ -3952,27 +3961,20 @@ function employee(){
       // The support hand steadies the box. The picking hand dips below the rim,
       // lifts clear, approaches the correct board and pushes the package home.
       const open=focus*(anim.previous?0:1);
-      const aside=smooth((u-.315)/.183)*(1-smooth((u-.865)/.135));
       const low=item.row===2;
-      const clearance=low?.355:.207+.082*high;
-      const shift=Math.max(0,clearance-(side*x+.18-lean*side))*aside;
-      const boxX=-side*(.18+shift)+lean;
-      const center=toLocal(point(boxX,.404-.11*crouch+.014*Math.sin(2*pi*u),.799));
-      center.lerp(vec(-side*.061,.348,-.312),1-focus);
+      const top=onArm(slot(n)),center=top.clone();
+      center.y+=.046;
       carton.visible=focus>.01;
       carton.position.copy(center);carton.rotation.set(0,turn,0);
-      // The top parcel comes around the supporting shoulder and opens.
+      // The upper case opens in place while the others stay cradled.
       const unpack=smooth(anim.age/.27);
       if(unpack<1){
         transfer.visible=true;
-        transfer.position.copy(slot(game.player.carry)).lerp(center,unpack);
-        transfer.position.x-=side*.397*Math.sin(pi*unpack);
-        transfer.position.y+=.139*Math.sin(pi*unpack);
-        transfer.rotation.set(0,turn*unpack,side*.146*Math.sin(pi*unpack));
+        transfer.position.copy(top).lerp(center,unpack);
+        transfer.rotation.copy(arm.rotation);
         transfer.scale.setScalar(.816*(1-smooth((unpack-.59)/.41)));
       }
       carton.scale.setScalar(focus*unpack);
-      support=center.clone().add(vec(-side*.173,-.023,.053).applyAxisAngle(up,turn));
       const pos=center.clone();
       pos.y+=.014+.288*lift;
       const destination=vec(item.x,item.y+item.center,item.z);
@@ -3996,9 +3998,11 @@ function employee(){
         grip.y+=.097*Math.sin(release*pi);
       }
     }
-    return {type:anim.kind,u,side,focus,crouch,high,target:grip,support,
+    return {type:anim.kind,u,side,focus,crouch,high,target:grip,
       lookY:wipe?height:grip.y};
   }
+  const streaks=Array.from({length:6},(_,i)=>ball(root,
+    new T.MeshBasicMaterial({color:i%2?0xffe77a:0xf9ffff,transparent:true,depthWrite:false}),0,0,0,1,1,1));
   return {root,actor:a,pose(t,dt){
     const p=game.player,anim=actionAnim;
     const moving=mode==='play'&&!game.stun;
@@ -4006,10 +4010,21 @@ function employee(){
     face+=turnDelta(face,heading*pi/2)*Math.min(1,dt*21);
     root.position.set(p.x/TILE,0,p.y/TILE);root.rotation.y=-face;
     pack.visible=carton.visible=false;
+    balance(t,moving?1:0,anim?.focus??run.refill?.focus??0);
     transfer.scale.setScalar(1);freight(run.refill,anim);
     const job=anim?workPose(anim):run.refill?loadingPose(run.refill):null;
+    const burst=moving?Math.sqrt(run.burst/DASH_TIME):0;
+    for(let i=0;i<streaks.length;i++){
+      const line=streaks[i];line.visible=burst>0;
+      if(!line.visible)continue;
+      const progress=(1-burst*burst+i*.37)%1;
+      line.position.set((i%2?1:-1)*(.237+.043*i),.094+.073*(i%3),.14+.64*progress);
+      line.scale.set(.009,.009,.26*burst);line.material.opacity=.86*burst*(1-progress);
+    }
+    const palm=onArm(vec(.025,-.107,-.022));
     shade.position.set(root.position.x,.023,root.position.z);
-    a.pose({time:t,phase:stride,motion:moving?1-(job?.focus||0)*.93:0,run:true,job,stun:game.stun});
+    a.pose({time:t,phase:stride,motion:moving?1-(job?.focus||0)*.93:0,run:true,job,stun:game.stun,
+      palm:p.carry||carton.visible||transfer.visible||run.refill?palm:null,burst});
     // Bubbles stay at the point where they were lifted from the rail.
     for(let i=0;i<suds.length;i++){
       const bit=suds[i],life=anim?(anim.age-.276-i*.059)/.30:-1;
@@ -4034,6 +4049,7 @@ function employee(){
 let mode='loading',heading=1,yaw=pi/2,actionAnim=null,lastFrame=0,simTime=0;
 const turnDelta=(a,b)=>Math.atan2(Math.sin(b-a),Math.cos(b-a));
 const RUN_SPEED=2.85;
+const DASH_TIME=.27,DASH_DISTANCE=2;
 const stepX=[0,1,0,-1],stepY=[-1,0,1,0];
 const nextCell=(p,d,n=1)=>({x:p.x+n*stepX[d],y:p.y+n*stepY[d]});
 const openCell=({x,y})=>!!BOARD_MAP[y]?.[x]&&BOARD_MAP[y][x]!=='S';
@@ -4064,7 +4080,7 @@ let run;
 function resetRun(){
   heading=1;yaw=pi/2;actionAnim=null;
   run={cell:playerTile(),offset:0,slide:null,choice:null,lock:false,home:false,
-    started:false,flash:'',flashTime:0,lastCell:-1,travel:0};
+    started:false,flash:'',flashTime:0,lastCell:-1,travel:0,burst:0,recover:0};
 }
 function branches(p,h){
   const list=[];
@@ -4122,9 +4138,18 @@ function changeLane(side){
 function steer(relative){
   if(mode!=='play')return;
   run.home=false;
+  if(relative===0){
+    run.choice=null;
+    if(!run.recover&&!game.stun&&!run.refill){
+      run.burst=DASH_TIME;run.recover=DASH_TIME+.23;
+      flash('DASH!');if(typeof playCue==='function')playCue('dash');
+    }
+    return;
+  }
   const d=(heading+relative)%4;
   const upcoming=ahead();
   if(relative===2){
+    run.burst=0;
     run.choice=null;
     if(run.started){
       // Reverse on the same line at the same position, including halfway through a dodge.
@@ -4139,16 +4164,29 @@ function steer(relative){
     }
     return;
   }
-  if(relative!==0){
-    // The same junction window drives both steering and the illuminated arrows.
-    const atTurn=upcoming?.dirs.includes(d);
-    if(!atTurn&&changeLane(d)){run.choice=null;return}
+  // The same junction window drives both steering and the illuminated arrows.
+  // Accept a turn just past the center of a junction. Ease the remaining
+  // fraction of a tile back into the lane instead of snapping Dash sideways.
+  if(run.started&&!run.lock&&!run.slide&&run.offset<.32&&branches(run.cell,heading).includes(d)){
+    const over=run.offset;
+    run.offset=0;run.choice={d,cell:keyOf(run.cell)};
+    const old=heading;
+    chooseHeading();
+    if(over>0)run.slide={dx:-stepX[old]*over,dy:-stepY[old]*over,age:0};
+    flash(relative===1?'TURN RIGHT':'TURN LEFT');
+    return;
   }
+  // A quick opposite flick reverses a lane change in progress.
+  if(run.slide&&run.slide.dx===-stepX[d]&&run.slide.dy===-stepY[d]){
+    const age=.64-run.slide.age;
+    run.slide=null;
+    if(changeLane(d)){run.slide.age=age;run.choice=null;return}
+    run.slide={dx:-stepX[d],dy:-stepY[d],age:.64-age};
+  }
+  if(!upcoming?.dirs.includes(d)&&changeLane(d)){run.choice=null;return}
   if(upcoming&&upcoming.dirs.includes(d)){
     run.choice={d,cell:keyOf(upcoming.p)};
     flash(['STRAIGHT','TURN RIGHT','U-TURN','TURN LEFT'][relative]);
-  }else if(relative===0){
-    run.choice=null;flash('STRAIGHT');
   }else if(!run.slide){
     flash('NO OPENING');
   }
@@ -4170,6 +4208,7 @@ function chooseHeading(){
     picked=defaultExit(p,h,dirs);
   }
   if(picked!==h){
+    run.burst=0;
     run.lock=true;
     run.choice=null;
     run.slide=null;
@@ -4184,6 +4223,7 @@ function beginRefill(){
   const p=game.player;
   if(run.refill||p.carry>=p.carryMax||game.timeLeft<=0)return;
   const from=p.carry,count=p.carryMax-from;
+  run.burst=0;
   // Same one mouse roll per visit as the shared 2D arrival handler.
   if(Math.random()<clamp(game.level*.1,0,1))spawnMouse({fromBackroom:true});
   const duration=.42+.354*count;
@@ -4210,7 +4250,7 @@ function advanceRefill(dt){
   }
 }
 // Stockroom refills still use the shared mouse wake and scoring rules.
-// Fruit unlocks space, even on an empty pack. Only the depot supplies boxes.
+// Fruit unlocks space. Only the depot supplies boxes.
 function passPickups(){
   const p=game.player,cell=playerTile(),key=keyOf(cell);
   if(run.lastCell===key)return;
@@ -4219,21 +4259,29 @@ function passPickups(){
     run.home=false;
     beginRefill();
   }
-  for(const f of game.pineapples){
-    if(f.taken||f.x!==cell.x||f.y!==cell.y)continue;
-    f.taken=true;
-    p.pineapples=Math.min(2,p.pineapples+1);
-    p.carryMax=3+p.pineapples;
-    game.score+=100;
-    feedback('CAPACITY '+p.carryMax,'#ffed6e','refill');
-  }
+  const fruit=game.pineapples.find(f=>f.x===cell.x&&f.y===cell.y);
+  if(!fruit||fruit.taken)return;
+  fruit.taken=true;
+  p.pineapples=game.pineapples.filter(f=>f.taken).length;
+  p.carryMax=3+p.pineapples;
+  game.score+=100;
+  feedback('+1 SLOT  '+p.carryMax+' MAX','#ffed6e','refill');
 }
 movePlayer=function(dt){
   advanceRefill(dt);
-  if(game.stun>0)return;
+  run.recover=Math.max(0,run.recover-dt);
+  if(game.stun>0){run.burst=0;return}
   const p=game.player;
   if(!run.started)chooseHeading();
-  const distance=dt*RUN_SPEED;
+  // Integrate the burst over the usual small movement steps, keeping pickups,
+  // collisions and tile decisions live even when the frame rate drops.
+  let distance=dt*RUN_SPEED;
+  if(run.burst>0){
+    const before=run.burst/DASH_TIME;
+    run.burst=Math.max(0,run.burst-dt);
+    const after=run.burst/DASH_TIME;
+    distance+=(DASH_DISTANCE-DASH_TIME*RUN_SPEED)*(before*before-after*after);
+  }
   run.travel+=distance;
   run.offset+=distance;
   if(run.slide)run.slide.age+=distance;
@@ -4507,7 +4555,7 @@ $('sound').onclick=()=>{unlock();toggleSound()};
 function playCue(name){
   if(mute || !audioContext)return;
   const notes={scan:[1520],key:[472],receipt:[960,1350],stock:[260,390,520],clean:[720,850,1100],refill:[659,784,1046],miss:[170],
-    bump:[220,155,100],win:[392,523,659,784,1046],lose:[330,294,220,165],start:[392,523,780]};
+    dash:[335,670],bump:[220,155,100],win:[392,523,659,784,1046],lose:[330,294,220,165],start:[392,523,780]};
   (notes[name]||[]).forEach((freq,i)=>{
     const at=audioContext.currentTime+.082*i;
     const osc=audioContext.createOscillator(),gain=audioContext.createGain();
@@ -4575,36 +4623,42 @@ for(const [id,kind] of [['clean','dirty'],['restock','empty']]){
   $(id).addEventListener('pointerdown',e=>{e.preventDefault();unlock();$(id).setPointerCapture(e.pointerId);work(kind)});
   $(id).addEventListener('click',e=>{if(!e.detail){work(kind);cancelHold()}});
 }
-// One deliberate swipe, one choice. Keep the work buttons independent for two thumbs.
+// Listen across the playfield, including the map, meters and margins. A second
+// finger can still press a work button without taking over the steering pointer.
 function drag(e){
   if(!pointing||pointing.id!==e.pointerId||pointing.sent)return;
   const dx=e.clientX-pointing.x,dy=e.clientY-pointing.y;
-  if(Math.max(Math.abs(dx),Math.abs(dy))<Math.max(20,Math.min(38,$('view').clientWidth*.064)))return;
-  if(Math.max(Math.abs(dx),Math.abs(dy))<1.18*Math.min(Math.abs(dx),Math.abs(dy)))return;
+  const major=Math.max(Math.abs(dx),Math.abs(dy)),minor=Math.min(Math.abs(dx),Math.abs(dy));
+  const end=e.type==='pointerup';
+  const threshold=pointing.touch?(end&&e.timeStamp-pointing.time<210?10:14):18;
+  if(major<threshold)return;
+  // Give a diagonal start a few more pixels to settle. A quick release
+  // resolves on the dominant axis, including phones that batch move events.
+  if(!end&&major<24&&major<minor*1.25)return;
   pointing.sent=true;
   command(Math.abs(dx)>=Math.abs(dy)?(dx>0?1:3):(dy>0?2:0));
 }
-for(const id of ['stick','view']){
-  const el=$(id);
-  el.addEventListener('pointerdown',e=>{
-    if(pointing||!['ready','play'].includes(mode))return;
-    unlock();pointing={id:e.pointerId,x:e.clientX,y:e.clientY,sent:false};
-    el.setPointerCapture(e.pointerId);
-  });
-  el.addEventListener('pointermove',drag);
-  for(const type of ['pointerup','pointercancel','lostpointercapture'])el.addEventListener(type,e=>{
-    if(pointing?.id!==e.pointerId)return;
-    if(type==='pointerup'){
-      drag(e);
-      if(!pointing.sent&&Math.hypot(e.clientX-pointing.x,e.clientY-pointing.y)<15){
-        const rect=el.getBoundingClientRect(),u=(pointing.x-rect.left)/rect.width;
-        if(id==='stick')command(u<.34?3:u>.66?1:0);
-        else if(mode==='ready')start();
-      }
+document.addEventListener('pointerdown',e=>{
+  if(pointing||e.button!==0||!['ready','play'].includes(mode)||e.target.closest('button,#veil,#home'))return;
+  e.preventDefault();unlock();
+  pointing={id:e.pointerId,x:e.clientX,y:e.clientY,sent:false,time:e.timeStamp,
+    touch:e.pointerType==='touch',pad:!!e.target.closest('#stick')};
+  if(e.target.hasPointerCapture?.(e.pointerId)===false)e.target.setPointerCapture(e.pointerId);
+});
+document.addEventListener('pointermove',drag);
+for(const type of ['pointerup','pointercancel','lostpointercapture'])document.addEventListener(type,e=>{
+  if(pointing?.id!==e.pointerId)return;
+  if(type==='pointerup'){
+    drag(e);
+    if(!pointing.sent&&Math.hypot(e.clientX-pointing.x,e.clientY-pointing.y)<10){
+      if(pointing.pad){
+        const rect=$('stick').getBoundingClientRect(),u=(pointing.x-rect.left)/rect.width;
+        command(pointing.y>rect.top+rect.height*.74?(u<.5?0:2):u<.34?3:u>.66?1:0);
+      }else if(mode==='ready')start();
     }
-    release();
-  });
-}
+  }
+  pointing=null;
+});
 let returnMode='ready';
 function popup(title,message,buttons,end=false){
   if(['ready','play','home'].includes(mode))returnMode=mode;
@@ -4625,9 +4679,9 @@ function resume(){
 }
 function help(){
   popup('How to play',`<p>Dash runs automatically. Keep <b>50% stocked</b> for 60 seconds. Dodge shoppers and scare mice away.</p>
-    <p><b>Swipe left or right</b> to dodge (blue) or turn (gold). Dash continues straight to the wall, then takes the longer turn. Swipe down to reverse, or up to cancel a turn. Arrow keys work too.</p>
+    <p><b>Swipe left or right</b> to dodge (blue) or turn (gold). <b>Swipe up</b> to dash two steps forward or <b>down</b> to reverse. Arrow keys work too. Dash stays straight until a wall forces a turn.</p>
     <p>Mice make a mess after 3 seconds. Move close to scare them off. <b>Clean (S)</b> green messes before another 3 seconds of feeding. <b>Restock (D)</b> fills gaps or replaces damaged goods for one box per bay.</p>
-    <p>Start with 3 boxes. Two pineapples each unlock one slot. The blue stockroom loads boxes. When empty, hold <b>Refill (D)</b> to follow the blue route. Swipe to steer again.</p>`,[['Got it',resume]]);
+    <p>Start with 3 boxes. Find 2 pineapples per level. Each adds one empty slot, up to 5. Load boxes at the blue stockroom. When empty, hold <b>Refill (D)</b> to follow the blue route.</p>`,[['Got it',resume]]);
 }
 function pause(){
   if(!['ready','play'].includes(mode))return;
